@@ -1,0 +1,602 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Presentación</title>
+<style>
+    :root { 
+        --colors:#d1b990;
+        --bg:#ffd280; 
+        --box:#ffffff; 
+        --ink:#000000; 
+        --muted:#8a91a3; 
+        --accent:rgb(238, 225, 183); 
+    }
+  * { 
+        box-sizing: border-box; 
+    }
+    html, body { height:100%; margin:0; background:var(--bg); color:var(--ink); font-family: Georgia, "Times New Roman", serif; }
+    #escena { position:relative; height:100%; overflow:hidden; }
+    #fondo { position:absolute; inset:0; background-size:cover; background-position:center; opacity:.55; transition:opacity .4s; }
+
+    .caja {
+    
+    
+  -webkit-user-select: none;   /* Safari */
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;   /* quita el destello al tocar en móvil */
+    position:absolute; left:50%; top:var(--y, 50%);
+    transform:translate(-50%, -50%);
+    transition:top .6s ease;
+    width:min(760px, calc(100% - 48px));
+    background:var(--box); border:2px solid var(--accent); border-radius:6px;
+    padding:20px 24px 28px; min-height:150px; cursor:pointer;
+    }
+
+    .caja.sin-marco { background:none; border:none; cursor:default; pointer-events:none; display:flex; align-items:center; justify-content:center; }
+    .caja.bloqueada { cursor:default; }
+    .caja.bloqueada #aviso { display:none; }
+    #galleta { overflow:visible; transition:opacity .3s; pointer-events:auto; }
+    #galleta.activa { cursor:pointer; animation:latido 1s ease-in-out infinite; }
+    .mordida { transform-box:fill-box; transform-origin:center; animation:morder .15s ease-out; }
+    @keyframes latido { 50% { transform:scale(1.04); } }
+    @keyframes morder { from { transform:scale(.2); } }
+
+
+  #hablante { color:var(--accent); font-weight:bold; margin-bottom:6px; min-height:1.3em; }
+  #texto { font-size:1.25rem; line-height:1.6; white-space:pre-wrap; }
+  #aviso { position:absolute; right:14px; bottom:8px; color:var(--muted); font-size:.8rem; opacity:0; transition:opacity .2s; }
+  .caja.listo #aviso { opacity:1; }
+  #carga { position:fixed; inset:0; background:var(--bg); display:flex; flex-direction:column; align-items:center; justify-content:center; gap:16px; z-index:10; }
+  #barra { width:min(320px,70vw); height:6px; background:var(--box); border-radius:3px; overflow:hidden; }
+  #barra i { display:block; height:100%; width:0; background:var(--accent); transition:width .2s; }
+  button { font:inherit; background:var(--accent); color:#10151c; border:0; padding:10px 22px; border-radius:4px; cursor:pointer; }
+  button:focus-visible, .caja:focus-visible { outline:3px solid #fff; outline-offset:3px; }
+  [hidden] { display:none !important; }
+</style>
+</head>
+<body>
+
+<div id="carga">
+  <div id="estado">Cargando… 0%</div>
+  <div id="barra"><i></i></div>
+  <button id="btnEmpezar" hidden>Empezar</button>
+</div>
+
+<div id="escena">
+  <div id="fondo"></div>
+  <div class="caja" id="caja" tabindex="0" role="button" aria-label="Avanzar diálogo">
+    <div id="hablante"></div>
+    <div id="texto" aria-live="polite"></div>
+    <span id="aviso">clic / espacio ▸</span>
+  </div>
+  <div class="caja sin-marco" id="extra"></div>
+</div>
+
+<script>
+/* ============ CONFIGURACIÓN ============ */
+const CONFIG = {
+  idTexto: "texto",            // id del elemento donde se escribe
+  idHablante: "hablante",      // id del elemento del nombre (opcional)
+  velocidad: 40,               // ms por letra
+  pausaPuntuacion: 220,        // ms extra tras . , ! ? ;
+  permitirSaltar: true,        // clic/espacio: completa el texto; otro clic: pasa al siguiente
+  sonidoLetra: null,           // ej: "audio/blip.wav". Si es null se usa un bip generado por código
+  variarTono: true,            // cambia levemente el tono en cada letra
+  rangoTono: [0.9, 1.15],      // [mínimo, máximo] de variación
+  volumen: 0.3,
+  ignorarSonidoEn: /\s/,       // letras que NO suenan (espacios)
+
+  // Timbre del bip generado por código (solo se usa si sonidoLetra es null)
+  bip: {
+    onda: "triangle",          // "sine" (más suave), "triangle", "square", "sawtooth"
+    frecuencia: 1000,           // Hz. Más bajo = más grave (prueba 120–250)
+    filtro: 900,               // Hz. Corta los agudos; más bajo = más apagado
+    volumen: 0.12,             // 0 a 1, independiente de CONFIG.volumen
+    duracion: 0.17             // segundos
+  },
+
+  posiciones: { arriba: "18%", centro: "50%", abajo: "82%" },
+  duracionMovimiento: 600  
+};
+const extra = document.getElementById("extra");
+
+/* ============ LISTA DE MEDIOS A PRECARGAR ============ */
+// Se cargan todos al inicio. Ejemplo: { tipo:"imagen", id:"bosque", src:"img/bosque.jpg" }
+const MEDIOS = [
+    { tipo: "audio", id: "mordida", src: "cronch.mp3" },
+  // { tipo: "audio",  id: "blip",   src: "audio/blip.wav" },
+  // { tipo: "imagen", id: "bosque", src: "img/bosque.jpg" },
+  // { tipo: "video",  id: "intro",  src: "video/intro.mp4" },
+];
+
+/* ============ DIÁLOGOS ============ */
+//  - un string:  "Hola"
+//  - un objeto:  { texto, hablante, fondo (id de imagen), alIniciar(), alTerminar(), velocidad }
+//  - una función: () => { ... }  (se ejecuta y avanza sola; puede devolver una Promise)
+const DIALOGOS = [
+    // { texto: "Anda, haz clic en la galleta.", alIniciar: () => { activarComer(); } },
+    () => moverCaja("centro", extra),      // mueve el div #extra
+    () => crearForma({ forma:"circulo", x:"50%", y:"30%", tamano:260, color:"#7fd1c7", grosor:4, ondas:18 }),
+    {  texto: "Hola" },
+    {  texto: "Si eres mi amig@ secret@ y encontraste esto en la lista de regalo" },
+    {  texto: "Es porque no pude agradecerte por el grupo de Whatsapp" },
+    {  texto: "'Solo administradores puede enviar mensaje' pero casi todos enviaron sus agradecimientos" },
+    {  texto: "En caso no lo seas, no sea chismos@" },
+    {  texto: "Queria agradecerte por el detalle del día Lunes" },
+    {  texto: "Tu elección fue muy acertada, es algo que uno quiere pero no se da cuenta hasta que lo tiene" },
+    {  texto: "Casi nadie come dulce aquí, no le meten dulce a sus vidas y las mantienen amargas" },
+    {  texto: "El sabor te puede trae recuerdos pero no puedes hacerlo mucho por los EXCESOS EN AZUCAR" },
+    {  texto: "¿Sabías que la Oreo tiene EXCESO EN AZUCAR y EXCESO EN SODIO a la Vez?, Es como tener frio y calor a la vez" },
+    {  texto: "Si tambien te preocupa todos los quimicos que tiene los dulces, voy a invitarte uno de estos" },
+    () => moverCaja("abajo"),            // "arriba" | "centro" | "abajo" | "25%" | "200px"
+    () => mostrarGalleta({ sabor:"#a78253", borde:"#d1b990", zigzag:"#d1b990" }),   // frutilla, por ejemplo
+    { texto: "Esta no te va a hacer daño" },
+    { texto: "Imagina que son las 'Cookies' que aceptas a diaron en varios sitios webs" },
+    { texto: "Pero esta no se guardará en tu equipo ni en tu cuerpo" },
+    { texto: "Adelante", alIniciar: () => { activarComer(); } },
+    { texto: "Muy Bien" },
+    { texto: "Muchas Gracias nuevamente" },
+    () => quitarForma(),
+    { texto: "Y eso fue todo. Gracias por tu tiempo", alTerminar: () => apagarTodo(4000) },   // se apaga al terminar de escribir
+
+    // 1) La galleta aparece, el diálogo sigue normal
+
+    // 2) Activar y ESPERAR a que se la coman (el guión se detiene aquí)
+
+    // 3) O activarla durante un diálogo: el texto se escribe, el clic queda bloqueado
+    //    hasta que la galleta se acabe y recién ahí se puede avanzar
+
+    // 4) Pausar el modo comer sin terminar la galleta
+    // () => desactivarComer(),
+
+    // 5) Control manual del clic del diálogo (independiente de la galleta)
+    // () => bloquearAvance(true),
+    // () => bloquearAvance(false),
+
+    // () => quitarGalleta()         
+
+];
+
+  // // "Texto simple"
+  // { texto:"...", hablante:"Nombre", velocidad:40, fondo:"idImagen",
+  //   alIniciar: () => {...}, alTerminar: () => {...} }
+
+  // // ---- CAJA DE TEXTO ----
+  // () => moverCaja("arriba")            // "arriba" | "centro" | "abajo" | "25%" | "200px"
+  // () => moverCaja("abajo", extra)      // mueve el div #extra
+  // () => { moverCaja("arriba"); moverCaja("abajo", extra); }   // los dos a la vez
+
+  // // ---- DIV EXTRA ----
+  // () => { extra.innerHTML = '<img src="img/x.png" style="max-width:100%">'; }
+  // () => { extra.innerHTML = ""; }
+
+  // // ---- FORMA ----
+  // () => crearForma({ forma:"circulo", x:"50%", y:"30%", tamano:260, color:"#7fd1c7", grosor:4, ondas:8 })
+  // () => cambiarForma("hexagono", 900)  // circulo | triangulo | cuadrado | pentagono | hexagono | octagono | estrella
+  // () => ondular(12, 3)                 // (amplitud, velocidad): más agitada
+  // () => ondular(3, 1.5)                // calma
+  // () => pulso(6)                       // golpecito de la cuerda
+  // () => quitarForma()
+
+  // // ---- OTROS ----
+  // () => dormir(1500)                   // pausa en ms
+  // () => ponerFondo("bosque")           // id de un medio de tipo imagen
+  // () => { recursos.musica.play(); }    // audio/video precargado
+  // () => limpiar()                      // vacía el texto
+
+// ==================
+
+// //   () => moverCaja("arriba"),
+//   {  texto: "Si eres mi amig@ secret@, queria agradecerte" },
+//   {  texto: "" },
+//   () => crearForma({ forma: "circulo", y: "30%", color: "#7fd1c7", tamano: 260 }),
+//   () => cambiarForma("cuadrado"),               // await implícito: espera a que termine
+//   () => cambiarForma("hexagono", 1500),         // duración en ms
+//   () => ondular(12, 3),                         // más agitada (como "hablando")
+//   () => ondular(3, 1.5),                        // vuelve a la calma
+//   { texto: "Miren esto.", alIniciar: () => { cambiarForma("estrella"); ondular(10, 2.5); } },
+//   // () => quitarForma(),
+//   {  texto: "Bienvenido. Este texto se escribe letra por letra." },
+//   {  texto: "Bienvenido. Este texto se escribe letra por letra." },
+//   "Puedes hacer clic o pulsar espacio para completar la frase al instante.",
+//   { texto: "Esta frase es mucho más lenta...", velocidad: 110 },
+//   () => document.body.animate([{ background:"#2a1f33" }, { background:"#14171f" }], 600),
+//   { hablante: "Narrador", texto: "Y esta frase ejecutó una función antes de aparecer.",
+//     alTerminar: () => console.log("Diálogo terminado") },
+//   "Fin."
+
+function moverCaja(pos = "centro", el = caja) {
+  const y = CONFIG.posiciones[pos] ?? pos;
+  el.style.transitionDuration = CONFIG.duracionMovimiento + "ms";
+  el.style.setProperty("--y", y);
+  return dormir(CONFIG.duracionMovimiento);
+}
+
+/* ============ PRECARGA ============ */
+const recursos = {};   // recursos.bosque, recursos.blip, etc.
+
+function cargarMedio(m) {
+  return new Promise((ok, fallo) => {
+    let el;
+    if (m.tipo === "imagen") { el = new Image(); el.onload = () => ok(el); el.onerror = fallo; el.src = m.src; }
+    else if (m.tipo === "audio") { el = new Audio(); el.preload = "auto"; el.oncanplaythrough = () => ok(el); el.onerror = fallo; el.src = m.src; el.load(); }
+    else if (m.tipo === "video") { el = document.createElement("video"); el.preload = "auto"; el.oncanplaythrough = () => ok(el); el.onerror = fallo; el.src = m.src; el.load(); }
+    else fallo(new Error("Tipo desconocido: " + m.tipo));
+  }).then(el => { recursos[m.id] = el; return el; });
+}
+
+async function precargar() {
+  const estado = document.getElementById("estado");
+  const barra = document.querySelector("#barra i");
+  const extra = CONFIG.sonidoLetra ? [{ tipo:"audio", id:"__letra", src:CONFIG.sonidoLetra }] : [];
+  const lista = [...MEDIOS, ...extra];
+  let hechos = 0;
+  const avanzar = () => {
+    hechos++;
+    const p = lista.length ? Math.round(hechos / lista.length * 100) : 100;
+    estado.textContent = `Cargando… ${p}%`;
+    barra.style.width = p + "%";
+  };
+  if (!lista.length) avanzar();
+  const fallidos = [];
+  await Promise.all(lista.map(m => cargarMedio(m).catch(() => fallidos.push(m.src)).finally(avanzar)));
+  estado.textContent = fallidos.length ? `Listo (no se pudo cargar: ${fallidos.join(", ")})` : "Para mi amig@ secret@";
+}
+
+/* ============ SONIDO ============ */
+let ctx;
+function sonarLetra() {
+  const [a, b] = CONFIG.rangoTono;
+  const tono = CONFIG.variarTono ? a + Math.random() * (b - a) : 1;
+  if (recursos.__letra) {
+    const s = recursos.__letra.cloneNode();   // permite solaparse
+    s.volume = CONFIG.volumen;
+    s.playbackRate = tono;
+    s.preservesPitch = false;
+    s.play().catch(() => {});
+  } else {
+    ctx = ctx || new (window.AudioContext || window.webkitAudioContext)();
+    const b = CONFIG.bip, t = ctx.currentTime;
+    const o = ctx.createOscillator(), g = ctx.createGain(), f = ctx.createBiquadFilter();
+    o.type = b.onda; o.frequency.value = b.frecuencia * tono;
+    f.type = "lowpass"; f.frequency.value = b.filtro;
+    // ataque corto (evita el "clic") y caída suave
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(b.volumen * CONFIG.volumen / 0.3, t + 0.008);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + b.duracion);
+    o.connect(f).connect(g).connect(ctx.destination);
+    o.start(t); o.stop(t + b.duracion + 0.01);
+  }
+}
+
+/* ============ MÁQUINA DE ESCRIBIR ============ */
+const elTexto = document.getElementById(CONFIG.idTexto);
+const elHablante = document.getElementById(CONFIG.idHablante);
+const caja = document.getElementById("caja");
+const dormir = ms => new Promise(r => setTimeout(r, ms));
+
+let escribiendo = false, saltar = false, esperarClic = null;
+
+async function escribir(texto, velocidad = CONFIG.velocidad) {
+  elTexto.textContent = "";
+  escribiendo = true; saltar = false;
+  caja.classList.remove("listo");
+  for (const letra of texto) {
+    if (saltar) { elTexto.textContent = texto; break; }
+    elTexto.textContent += letra;
+    if (!CONFIG.ignorarSonidoEn.test(letra)) sonarLetra();
+    if (!CONFIG.ignorarSonidoEn.test(letra)) pulso();
+    await dormir(velocidad + (/[.,!?;:]/.test(letra) ? CONFIG.pausaPuntuacion : 0));
+  }
+  escribiendo = false;
+}
+
+function limpiar() { elTexto.textContent = ""; }
+
+/* ============ FLUJO ============ */
+function ponerFondo(id) {
+  const f = document.getElementById("fondo");
+  const img = recursos[id];
+  f.style.backgroundImage = img ? `url(${img.src})` : "none";
+}
+
+function esperarAvance() {
+  caja.classList.add("listo");
+  return new Promise(r => (esperarClic = r));
+}
+
+function avanzar() {
+  if (escribiendo) { if (CONFIG.permitirSaltar) saltar = true; return; }
+  if (esperarClic) { const r = esperarClic; esperarClic = null; r(); }
+}
+
+async function reproducir(dialogos) {
+  for (const d of dialogos) {
+    if (typeof d === "function") { await d(); continue; }
+    const item = typeof d === "string" ? { texto: d } : d;
+    if (elHablante) elHablante.textContent = item.hablante ?? "";
+    if (item.fondo) ponerFondo(item.fondo);
+    if (item.alIniciar) await item.alIniciar();
+    await escribir(item.texto, item.velocidad);
+    if (item.alTerminar) await item.alTerminar();
+    await esperarAvance();
+  }
+  limpiar();
+}
+
+// Personaje
+
+/* ============ FORMA ONDULANTE ============ */
+const NS = "http://www.w3.org/2000/svg";
+const escena = caja.parentElement;
+let forma = null;
+
+const poligono = (n, a) => {
+  const s = 2 * Math.PI / n, f = ((a % s) + s) % s;
+  return Math.cos(Math.PI / n) / Math.cos(f - Math.PI / n);
+};
+// Cada forma devuelve un radio (0 a 1) según el ángulo. Agrega las tuyas aquí.
+const FORMAS = {
+  circulo:   a => 1,
+  triangulo: a => poligono(3, a),
+  cuadrado:  a => poligono(4, a),
+  pentagono: a => poligono(5, a),
+  hexagono:  a => poligono(6, a),
+  octagono:  a => poligono(8, a),
+  estrella:  a => 1 - 0.55 * Math.abs(Math.sin(2.5 * a))
+};
+
+function crearForma(op = {}) {
+  const o = { forma: "circulo", x: "50%", y: "30%", tamano: 240,
+              color: "#7fd1c7", grosor: 4, ondas: 8, ...op };
+  quitarForma();
+  const svg = document.createElementNS(NS, "svg");
+  svg.setAttribute("viewBox", "-130 -130 260 260");
+  Object.assign(svg.style, {
+    position: "absolute", left: o.x, top: o.y, width: o.tamano + "px", height: o.tamano + "px",
+    transform: "translate(-50%, -50%)", pointerEvents: "none", opacity: 0, transition: "opacity .5s"
+  });
+  const p = document.createElementNS(NS, "path");
+  p.setAttribute("fill", "none");
+  p.setAttribute("stroke", o.color);
+  p.setAttribute("stroke-width", o.grosor);
+  p.setAttribute("stroke-linejoin", "round");
+  p.setAttribute("stroke-linecap", "round");
+  svg.appendChild(p);
+  escena.insertBefore(svg, caja);            // queda detrás de la caja
+  requestAnimationFrame(() => svg.style.opacity = 1);
+  forma = { svg, p, de: o.forma, a: o.forma, t: 1, ini: 0, dur: 1,
+            amp: 0, ampObj: 3, vel: 1.5, fase: 0, ondas: o.ondas, ult: 0 };
+  forma.raf = requestAnimationFrame(dibujarForma);
+}
+
+function dibujarForma(ts) {
+  const f = forma; if (!f) return;
+  const dt = f.ult ? (ts - f.ult) / 1000 : 0; f.ult = ts;
+  f.fase += dt * f.vel * 2 * Math.PI;
+  f.amp += (f.ampObj - f.amp) * Math.min(1, dt * 8);        // la amplitud cambia suave
+  if (f.t < 1) f.t = Math.min(1, (ts - f.ini) / f.dur);
+  const e = f.t < .5 ? 2 * f.t * f.t : 1 - Math.pow(-2 * f.t + 2, 2) / 2;
+  const extra = Math.sin(Math.PI * f.t) * 6;                 // la cuerda se agita al transformarse
+  const N = 220; let d = "";
+  for (let i = 0; i < N; i++) {
+    const th = i / N * 2 * Math.PI, a = th + Math.PI / 2;
+    const r0 = FORMAS[f.de](a), r1 = FORMAS[f.a](a);
+    const onda = Math.sin(f.ondas * th + f.fase) * 0.6 +
+                 Math.sin((f.ondas * 2 + 1) * th - f.fase * 1.3) * 0.4;
+    const rr = 100 * (r0 + (r1 - r0) * e) + (f.amp + extra) * onda;
+    d += (i ? "L" : "M") + (rr * Math.cos(th)).toFixed(1) + "," + (rr * Math.sin(th)).toFixed(1);
+  }
+  f.p.setAttribute("d", d + "Z");
+  f.raf = requestAnimationFrame(dibujarForma);
+}
+
+function cambiarForma(nombre, dur = 900) {
+  if (!forma || !FORMAS[nombre]) return;
+  forma.de = forma.a; forma.a = nombre;
+  forma.t = 0; forma.ini = performance.now(); forma.dur = dur;
+  return dormir(dur);
+}
+
+function ondular(amplitud = 8, velocidad = 1.5) {   // intensidad de la onda
+  if (!forma) return;
+  forma.ampObj = amplitud; forma.vel = velocidad;
+}
+
+function pulso(fuerza = 4) { if (forma) forma.amp += fuerza; }   // golpecito (opcional)
+
+function quitarForma() {
+  if (!forma) return;
+  const { svg, raf } = forma; forma = null;
+  cancelAnimationFrame(raf);
+  svg.style.opacity = 0;
+  setTimeout(() => svg.remove(), 500);
+}
+
+caja.addEventListener("click", avanzar);
+document.addEventListener("keydown", e => {
+  if (e.code === "Space" || e.code === "Enter") { e.preventDefault(); avanzar(); }
+});
+
+function moverCaja(pos = "centro") {
+  const y = CONFIG.posiciones[pos] ?? pos;   // acepta un nombre o un valor propio como "30%" o "200px"
+  caja.style.transitionDuration = CONFIG.duracionMovimiento + "ms";
+  caja.style.setProperty("--y", y);
+  return dormir(CONFIG.duracionMovimiento);  // se puede esperar a que termine el movimiento
+}
+
+
+let avanceBloqueado = false;
+
+function bloquearAvance(v = true) {          // pausa o reactiva el clic/espacio del diálogo
+  avanceBloqueado = v;
+  caja.classList.toggle("bloqueada", v);
+}
+
+function avanzar() {
+  if (avanceBloqueado) return;
+  if (escribiendo) { if (CONFIG.permitirSaltar) saltar = true; return; }
+  if (esperarClic) { const r = esperarClic; esperarClic = null; r(); }
+}
+
+/* ============ GALLETA GLACITAS ============ */
+// Cada mordida es un grupo de círculos [cx, cy, radio] que "borran" parte de la galleta.
+const MORDIDAS = [
+  [[200,50,28],[210,100,32],[200,150,28]],
+  [[150,20,28],[155,70,32],[155,130,32],[150,180,28]],
+  [[100,10,32],[100,60,36],[100,120,36],[100,185,34]],
+  [[40,100,70],[30,30,40],[30,170,40],[0,100,50]]
+];
+let galleta = null;
+
+function sonidoMordida() {
+    if (recursos.mordida) {
+        const s = recursos.mordida;      // se usa el mismo audio, sin clonarlo
+        s.volume = CONFIG.volumen;
+        s.currentTime = 0;               // si aún suena, lo reinicia desde el principio
+        s.play().catch(() => {});
+        return;
+    }
+    if (recursos.mordida) { const s = recursos.mordida.cloneNode(); s.volume = CONFIG.volumen; s.play().catch(()=>{}); return; }
+    ctx = ctx || new (window.AudioContext || window.webkitAudioContext)();
+    const n = ctx.sampleRate * 0.15, buf = ctx.createBuffer(1, n, ctx.sampleRate), d = buf.getChannelData(0);
+    for (let i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / n, 3);
+    const s = ctx.createBufferSource(), f = ctx.createBiquadFilter(), g = ctx.createGain();
+    s.buffer = buf; f.type = "bandpass"; f.frequency.value = 1400; g.gain.value = CONFIG.volumen * 2;
+    s.connect(f).connect(g).connect(ctx.destination); s.start();
+}
+
+function mostrarGalleta(op = {}) {
+    const o = { sabor: "#6b3e24", borde: "#3a1f12", zigzag: "#d9a85f", ancho: 220, ...op };
+    quitarGalleta();
+
+    // Zig-zag: los vértices siempre quedan sobre el círculo (radio R), así tocan el borde
+    const n = 8, R = 96, pts = [];
+    for (let i = 0; i <= n; i++) {
+        const y = 100 + R * (-1 + 2 * i / n);
+        const x = 100 + (i % 2 ? 1 : -1) * Math.sqrt(Math.max(0, R * R - (y - 100) ** 2));
+        pts.push(`${x.toFixed(1)} ${y.toFixed(1)}`);
+    }
+    const zz = "M" + pts.join(" L");
+
+    extra.innerHTML = `
+    <svg id="galleta" viewBox="-6 -6 212 212" style="width:min(${o.ancho}px,80%);opacity:0;--fondo:${o.sabor};--borde:${o.borde};--zigzag:${o.zigzag}">
+        <defs>
+        <mask id="mascaraGalleta" maskUnits="userSpaceOnUse" x="-20" y="-20" width="240" height="240">
+            <rect x="-20" y="-20" width="240" height="240" fill="#fff"/>
+            <g id="mordidas" fill="#000"></g>
+        </mask>
+        <clipPath id="recorteGalleta"><circle cx="100" cy="100" r="100"/></clipPath>
+        </defs>
+        <g mask="url(#mascaraGalleta)">
+        <circle cx="100" cy="100" r="100" style="fill:var(--fondo)"/>
+        <g clip-path="url(#recorteGalleta)">
+            <path d="${zz}" fill="none" stroke-width="7" stroke-linejoin="round" stroke-linecap="round" style="stroke:var(--zigzag)"/>
+        </g>
+        <circle cx="100" cy="100" r="96" fill="none" stroke-width="8" style="stroke:var(--borde)"/>
+        </g>
+    </svg>`;
+    const svg = extra.firstElementChild;
+    galleta = { svg, mordidas: 0, activa: false, bloqueo: false, fin: null };
+    requestAnimationFrame(() => svg.style.opacity = 1);
+}
+
+function activarComer(bloquear = true) {        // devuelve una promesa que se cumple al terminar la galleta
+  const g = galleta;
+  if (!g || g.activa) return;
+  g.activa = true; g.bloqueo = bloquear;
+  g.svg.classList.add("activa");
+  if (bloquear) bloquearAvance(true);
+  return new Promise(fin => {
+    g.fin = fin;
+    g.svg.onpointerdown = () => {
+      const grupo = g.svg.querySelector("#mordidas");
+      for (const [cx, cy, r] of MORDIDAS[g.mordidas]) {
+        const c = document.createElementNS(NS, "circle");
+        c.setAttribute("cx", cx); c.setAttribute("cy", cy); c.setAttribute("r", r);
+        c.setAttribute("class", "mordida");
+        grupo.appendChild(c);
+      }
+      g.mordidas++;
+      sonidoMordida();
+      g.svg.animate([{ transform: "scale(1)" }, { transform: "scale(.92) rotate(-2deg)" }, { transform: "scale(1)" }], 180);
+      if (g.mordidas >= MORDIDAS.length) terminarGalleta(g);
+    };
+  });
+}
+
+function terminarGalleta(g) {
+  g.svg.onpointerdown = null;
+  g.svg.classList.remove("activa");
+  setTimeout(() => { g.svg.style.opacity = 0; }, 200);
+  setTimeout(() => {
+    g.svg.remove();
+    if (galleta === g) galleta = null;
+    if (g.bloqueo) bloquearAvance(false);
+    g.fin && g.fin();
+  }, 500);
+}
+
+function desactivarComer() {                    // pausa: ya no se puede morder y se libera el diálogo
+  const g = galleta;
+  if (!g || !g.activa) return;
+  g.activa = false;
+  g.svg.onpointerdown = null;
+  g.svg.classList.remove("activa");
+  if (g.bloqueo) bloquearAvance(false);
+  g.fin && g.fin();
+}
+
+function quitarGalleta() {
+  if (galleta) { desactivarComer(); galleta.svg.remove(); galleta = null; }
+}
+
+/* ============ APAGAR TODO ============ */
+function apagarTodo(dur = 1500) {
+  bloquearAvance(true);                                  // ya no se puede avanzar el diálogo
+
+  let negro = document.getElementById("negro");
+  if (!negro) {
+    negro = document.createElement("div");
+    negro.id = "negro";
+    Object.assign(negro.style, {
+      position: "fixed", inset: 0, background: "#000", opacity: 0,
+      zIndex: 20, pointerEvents: "all"                   // tapa y bloquea todo, incluida la galleta
+    });
+    document.body.appendChild(negro);
+  }
+  negro.style.transition = `opacity ${dur}ms ease`;
+  requestAnimationFrame(() => negro.style.opacity = 1);
+
+  // Los audios y videos bajan de volumen hasta callar
+  for (const r of Object.values(recursos)) {
+    if (!(r instanceof HTMLMediaElement) || r.paused) continue;
+    const v0 = r.volume, t0 = performance.now();
+    const paso = () => {
+      const p = Math.min(1, (performance.now() - t0) / dur);
+      r.volume = v0 * (1 - p);
+      if (p < 1) requestAnimationFrame(paso); else { r.pause(); r.volume = v0; }
+    };
+    paso();
+  }
+  return dormir(dur);                                    // se puede esperar a que termine
+}
+
+/* ============ INICIO ============ */
+(async function iniciar() {
+  await precargar();
+  const btn = document.getElementById("btnEmpezar");
+  btn.hidden = false; btn.focus();
+  btn.onclick = () => {                       // el clic desbloquea el audio del navegador
+    document.getElementById("carga").hidden = true;
+    reproducir(DIALOGOS);
+  };
+})();
+
+
+
+</script>
+</body>
+</html>
